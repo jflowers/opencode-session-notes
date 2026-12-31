@@ -136,8 +136,7 @@ export function openNotesDB(path: string = notesDbPath()): Database {
   return db
 }
 
-function openOpencodeDB(): Database | null {
-  const path = opencodeDbPath()
+function openOpencodeDB(path: string = opencodeDbPath()): Database | null {
   if (!existsSync(path)) return null
   const db = new Database(path, { readonly: true })
   db.exec(`PRAGMA busy_timeout = ${BUSY_TIMEOUT_MS}`)
@@ -375,20 +374,34 @@ export function deleteNote(id: string, path: string = notesDbPath()): Note | nul
   }
 }
 
-export function lookupSessionTitles(sessionIds: string[]): Record<string, string> {
+// OpenCode v1 keeps sessions in a `session` table; v2 (2.6.7) keeps them in
+// `session_v2`, in an opencode.db at the same path. Titles come from whichever
+// of the two tables exist, v2 first, so a note's session label resolves under
+// either version.
+const SESSION_TABLES = ["session_v2", "session"] as const
+
+export function lookupSessionTitles(sessionIds: string[], path: string = opencodeDbPath()): Record<string, string> {
   const ids = [...new Set(sessionIds)].filter((id) => typeof id === "string" && id.length > 0)
   if (ids.length === 0) return {}
 
-  const db = openOpencodeDB()
+  const db = openOpencodeDB(path)
   if (!db) return {}
   try {
+    const present = new Set(
+      (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'`).all() as { name: string }[]).map((r) => r.name),
+    )
     const placeholders = ids.map(() => `?`).join(`, `)
-    const rows = db
-      .prepare(`SELECT id, title FROM session WHERE id IN (${placeholders})`)
-      .all(...ids) as { id: string; title: string | null }[]
     const out: Record<string, string> = {}
-    for (const row of rows) {
-      if (row.title) out[row.id] = row.title
+    for (const table of SESSION_TABLES) {
+      if (!present.has(table)) continue
+      try {
+        const rows = db
+          .prepare(`SELECT id, title FROM ${table} WHERE id IN (${placeholders})`)
+          .all(...ids) as { id: string; title: string | null }[]
+        for (const row of rows) {
+          if (row.title && !(row.id in out)) out[row.id] = row.title
+        }
+      } catch {}
     }
     return out
   } catch {
